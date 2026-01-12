@@ -1,345 +1,370 @@
-const $ = (q) => document.querySelector(q);
-const $list = (q) => document.querySelectorAll(q);
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const distanceEl = document.getElementById('distance');
+const livesEl = document.getElementById('lives');
+const overlay = document.getElementById('overlay');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayMessage = document.getElementById('overlayMessage');
+const startBtn = document.getElementById('startBtn');
 
-const socket = io();
-let state = {
-  roomId: null,
-  isHost: false,
-  lastQuestion: null,
-  answerLocked: false,
-  countdown: null,
-  buzz: { lockedBy: null, youAreBuzzer: false }
+const keys = new Set();
+const touchState = { left: false, right: false, jump: false };
+
+const world = {
+  width: 960,
+  height: 540,
+  groundHeight: 120,
+  gravity: 2200,
+  baseSpeed: 240,
+  maxSpeed: 520
 };
 
-// UI helpers
-function show(id) { $(id).classList.remove('hidden'); }
-function hide(id) { $(id).classList.add('hidden'); }
-function setText(id, t) { $(id).textContent = t; }
-function clearChildren(el) { while (el.firstChild) el.removeChild(el.firstChild); }
-
-$('#createBtn').onclick = () => {
-  const name = $('#hostName').value || 'Host';
-  socket.emit('createRoom', { name }, (res) => {
-    if (res?.roomId) enterLobby(res.roomId, true, res.players);
-    else alert(res?.error || '作成に失敗しました');
-  });
+const player = {
+  x: 160,
+  y: 0,
+  width: 46,
+  height: 64,
+  vx: 0,
+  vy: 0,
+  speed: 260,
+  jump: 820,
+  onGround: false,
+  invuln: 0
 };
 
-$('#joinBtn').onclick = () => {
-  const name = $('#joinName').value || 'Player';
-  const roomId = ($('#roomId').value || '').toUpperCase().trim();
-  socket.emit('joinRoom', { roomId, name }, (res) => {
-    if (res?.ok) enterLobby(roomId, res.isHost, res.players);
-    else alert(res?.error || '参加に失敗しました');
-  });
-};
+let obstacles = [];
+let stars = [];
+let clouds = [];
+let distance = 0;
+let score = 0;
+let lives = 3;
+let running = false;
+let lastTime = 0;
+let spawnTimer = 0;
+let starTimer = 0;
 
-$('#startBtn').onclick = () => {
-  socket.emit('startGame', { roomId: state.roomId }, (res) => {
-    if (res?.error) alert(res.error);
-  });
-};
-
-$('#nextBtn').onclick = () => {
-  socket.emit('nextQuestion', { roomId: state.roomId }, (res) => {
-    if (res?.error) alert(res.error);
-  });
-};
-
-function enterLobby(roomId, isHost, players) {
-  state.roomId = roomId;
-  state.isHost = isHost;
-  hide('#setup'); show('#lobby');
-  setText('#labelRoomId', roomId);
-  setText('#shareUrl', `${location.origin}?room=${roomId}`);
-  $('#startBtn').classList.toggle('hidden', !isHost);
-  renderPlayers(players);
+function resizeCanvas() {
+  const rect = canvas.getBoundingClientRect();
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = rect.width * ratio;
+  canvas.height = rect.height * ratio;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  world.width = rect.width;
+  world.height = rect.height;
+  world.groundHeight = Math.max(90, rect.height * 0.22);
+  if (!running) {
+    player.y = world.height - world.groundHeight - player.height;
+  }
 }
 
-function renderPlayers(players) {
-  const ul = $('#playerList');
-  clearChildren(ul);
-  players.forEach(p => {
-    const li = document.createElement('li');
-    li.textContent = `${p.name} ${p.isHost ? '👑' : ''} — ${p.score}`;
-    ul.appendChild(li);
-  });
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+function resetGame() {
+  player.x = 160;
+  player.y = world.height - world.groundHeight - player.height;
+  player.vx = 0;
+  player.vy = 0;
+  player.onGround = true;
+  player.invuln = 0;
+
+  obstacles = [];
+  stars = [];
+  clouds = createClouds();
+  distance = 0;
+  score = 0;
+  lives = 3;
+  spawnTimer = 0;
+  starTimer = 0;
+  updateHud();
 }
 
-// ソケットイベント
-socket.on('lobbyUpdate', ({ players }) => {
-  if ($('#lobby').classList.contains('hidden')) return;
-  renderPlayers(players);
-});
+function updateHud() {
+  scoreEl.textContent = score.toString();
+  distanceEl.textContent = Math.floor(distance).toString();
+  livesEl.textContent = lives.toString();
+}
 
-socket.on('hostChanged', () => { /* 表示のみ */ });
+function startGame() {
+  resetGame();
+  running = true;
+  overlay.classList.add('hidden');
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+}
 
-socket.on('question', (q) => {
-  state.lastQuestion = q;
-  state.answerLocked = false;
+function endGame() {
+  running = false;
+  overlayTitle.textContent = 'Game Over';
+  overlayMessage.textContent = `スコア ${score} / 距離 ${Math.floor(distance)} m`;
+  startBtn.textContent = 'もう一度';
+  overlay.classList.remove('hidden');
+}
 
-  hide('#lobby'); show('#game');
-  $('#nextBtn').classList.add('hidden');
-  $('#reveal').classList.add('hidden');
-  clearChildren($('#choices'));
-  $('#choices').classList.remove('order-mode', 'video-mode');
+function createClouds() {
+  return Array.from({ length: 6 }, () => ({
+    x: Math.random() * world.width,
+    y: 40 + Math.random() * 160,
+    speed: 20 + Math.random() * 30,
+    size: 40 + Math.random() * 50
+  }));
+}
 
-  setText('#progress', `Q${q.index}/${q.total}`);
-  setText('#prompt', q.payload.prompt);
+function loop(time) {
+  if (!running) return;
+  const dt = Math.min(0.033, (time - lastTime) / 1000);
+  lastTime = time;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
 
-  // 4択
-  if (q.type === 'mcq' && Array.isArray(q.payload.choices)) {
-    q.payload.choices.forEach((c, i) => {
-      const btn = document.createElement('button');
-      btn.className = 'choice';
-      btn.textContent = c;
-      btn.onclick = () => answerMCQ(i);
-      $('#choices').appendChild(btn);
-    });
+function update(dt) {
+  const speed = Math.min(world.baseSpeed + distance * 0.6, world.maxSpeed);
+  distance += speed * dt / 6;
+
+  const moveLeft = keys.has('ArrowLeft') || keys.has('KeyA') || touchState.left;
+  const moveRight = keys.has('ArrowRight') || keys.has('KeyD') || touchState.right;
+  const jumping = keys.has('Space') || keys.has('ArrowUp') || keys.has('KeyW') || touchState.jump;
+
+  let targetVx = 0;
+  if (moveLeft) targetVx -= player.speed;
+  if (moveRight) targetVx += player.speed;
+
+  player.vx += (targetVx - player.vx) * 10 * dt;
+
+  if (jumping && player.onGround) {
+    player.vy = -player.jump;
+    player.onGround = false;
   }
 
-  // 並び替え
-  if (q.type === 'order' && Array.isArray(q.payload.items)) {
-    $('#choices').classList.add('order-mode');
-    const list = document.createElement('ul');
-    list.className = 'order-list';
-    q.payload.items.forEach((text, originalIdx) => {
-      const li = document.createElement('li');
-      li.className = 'order-item';
-      li.draggable = true;
-      li.dataset.idx = String(originalIdx); // 元インデックス
-      li.innerHTML = `<span class="grip">≡</span><span class="label">${text}</span>`;
-      list.appendChild(li);
-    });
-    $('#choices').appendChild(list);
+  player.vy += world.gravity * dt;
+  player.x += player.vx * dt;
+  player.y += player.vy * dt;
 
-    // DnD handlers
-    let dragging = null;
-    list.addEventListener('dragstart', (e) => {
-      const target = e.target.closest('.order-item');
-      if (target) { dragging = target; target.classList.add('dragging'); }
-    });
-    list.addEventListener('dragend', () => { if (dragging) dragging.classList.remove('dragging'); dragging = null; });
-    list.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      const after = getDragAfterElement(list, e.clientY);
-      if (!dragging) return;
-      if (after == null) list.appendChild(dragging);
-      else list.insertBefore(dragging, after);
-    });
-
-    // 確定ボタン
-    const submit = document.createElement('button');
-    submit.textContent = 'この順で確定';
-    submit.onclick = () => answerOrder();
-    $('#choices').appendChild(submit);
+  const groundY = world.height - world.groundHeight - player.height;
+  if (player.y >= groundY) {
+    player.y = groundY;
+    player.vy = 0;
+    player.onGround = true;
   }
 
-  // 映像早押し
-  if (q.type === 'video-buzz' && q.payload.videoSrc) {
-    $('#choices').classList.add('video-mode');
-    state.buzz = { lockedBy: null, youAreBuzzer: false };
+  player.x = Math.max(40, Math.min(player.x, world.width - 120));
 
-    const box = document.createElement('div');
-    box.className = 'video-box';
-
-    const video = document.createElement('video');
-    video.src = q.payload.videoSrc;
-    video.setAttribute('playsinline', 'true');
-    video.muted = true;          // モバイル初回自動再生のため
-    video.autoplay = true;
-    video.controls = true;
-    box.appendChild(video);
-
-    const hint = document.createElement('div');
-    hint.className = 'buzz-hint';
-    hint.textContent = q.payload.buzzHint || '分かったら早押し！';
-    box.appendChild(hint);
-
-    const ctrl = document.createElement('div');
-    ctrl.className = 'buzz-ctrl';
-    const buzzBtn = document.createElement('button');
-    buzzBtn.textContent = '🔴 早押しする';
-    buzzBtn.onclick = () => {
-      socket.emit('buzz', { roomId: state.roomId }, (res) => {
-        if (res?.error) return alert(res.error);
-        if (res?.ok && res.youAreBuzzer) {
-          state.buzz.youAreBuzzer = true;
-          showAnswerInput();
-        }
-      });
-    };
-    ctrl.appendChild(buzzBtn);
-    box.appendChild(ctrl);
-    $('#choices').appendChild(box);
-
-    function showAnswerInput() {
-      ctrl.innerHTML = '';
-      const inp = document.createElement('input');
-      inp.placeholder = '解答を入力';
-      const submit = document.createElement('button');
-      submit.textContent = '送信';
-      submit.onclick = () => {
-        submit.disabled = true;
-        socket.emit('submitBuzzAnswer', { roomId: state.roomId, answer: inp.value || '' }, (res) => {
-          if (res?.error) alert(res.error);
-        });
-      };
-      ctrl.appendChild(inp);
-      ctrl.appendChild(submit);
-      inp.focus();
-    }
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnObstacle(speed);
+    spawnTimer = 1.2 + Math.random() * 0.9;
   }
 
-  // 同期タイマー
-  if (state.countdown) clearInterval(state.countdown);
-  const startAt = q.serverStartAt;
-  const endAt = startAt + q.timeLimitMs;
-
-  state.countdown = setInterval(() => {
-    const t = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
-    setText('#timer', String(t));
-    if (Date.now() >= endAt) {
-      clearInterval(state.countdown);
-      lockAnswers();
-    }
-  }, 100);
-});
-
-socket.on('reveal', ({ correctIndex, leaderboard }) => {
-  $('#reveal').classList.remove('hidden');
-  const rev = $('#reveal');
-  // 4択
-  if (typeof correctIndex === 'number') {
-    rev.textContent = `正解は：選択肢 ${correctIndex + 1}`;
-    highlightCorrect(correctIndex);
+  starTimer -= dt;
+  if (starTimer <= 0) {
+    spawnStar();
+    starTimer = 0.9 + Math.random() * 1.2;
   }
-  // 並び替え
-  else if (Array.isArray(arguments[0]?.correctOrder)) {
-    const correctOrder = arguments[0].correctOrder;
-    rev.textContent = '正解順：';
-    const ul = document.createElement('ol');
-    ul.className = 'order-answer';
-    const items = state.lastQuestion?.payload?.items || [];
-    correctOrder.forEach((origIdx) => {
-      const li = document.createElement('li');
-      li.textContent = items[Number(origIdx)];
-      ul.appendChild(li);
-    });
-    rev.appendChild(ul);
-  }
-  // 映像早押し
-  else if (typeof arguments[0]?.correctText === 'string') {
-    const text = arguments[0].correctText;
-    rev.innerHTML = '';
-    const p = document.createElement('p');
-    p.textContent = `正解：${text}`;
-    rev.appendChild(p);
-  }
-  renderLeaderboard(leaderboard);
-  if (state.isHost) $('#nextBtn').classList.remove('hidden');
-});
 
-// 早押しロック通知
-socket.on('buzzLocked', ({ buzzerId, name }) => {
-  state.buzz.lockedBy = buzzerId;
-  const ctrl = document.querySelector('.buzz-ctrl');
-  if (ctrl) {
-    ctrl.querySelectorAll('button').forEach(b => b.disabled = true);
-    const tag = document.createElement('div');
-    tag.className = 'buzz-locked';
-    tag.textContent = `🛎️ ${name} さんが解答中…`;
-    ctrl.appendChild(tag);
-  }
-});
+  obstacles.forEach((obstacle) => {
+    obstacle.x -= speed * dt;
+  });
 
-// 早押しの判定結果
-socket.on('buzzResult', ({ name, correct, gained }) => {
-  toast(`${name}：${correct ? '正解！' : '不正解…'} ${correct ? `+${gained}点` : ''}`);
-});
+  stars.forEach((star) => {
+    star.x -= speed * dt;
+  });
 
-socket.on('gameFinished', ({ leaderboard }) => {
-  $('#reveal').classList.remove('hidden');
-  $('#nextBtn').classList.add('hidden');
-  $('#reveal').textContent = 'ゲーム終了！最終結果：';
-  renderLeaderboard(leaderboard);
-});
+  clouds.forEach((cloud) => {
+    cloud.x -= cloud.speed * dt;
+    if (cloud.x + cloud.size < 0) cloud.x = world.width + cloud.size;
+  });
 
-function answerMCQ(choiceIndex) {
-  if (state.answerLocked) return;
-  lockAnswers();
-  socket.emit('answerMCQ', { roomId: state.roomId, choiceIndex }, (res) => {
-    if (res?.error) alert(res.error);
-    if (res?.ok) toast(res.correct ? `正解！ +${res.gained}点` : 'はずれ…');
+  obstacles = obstacles.filter((obstacle) => obstacle.x + obstacle.width > -60);
+  stars = stars.filter((star) => star.x + star.size > -60);
+
+  if (player.invuln > 0) player.invuln -= dt;
+
+  checkCollisions();
+  updateHud();
+}
+
+function spawnObstacle() {
+  const isTall = Math.random() > 0.5;
+  const width = isTall ? 50 : 70;
+  const height = isTall ? 80 : 50;
+  obstacles.push({
+    x: world.width + 60,
+    y: world.height - world.groundHeight - height,
+    width,
+    height,
+    type: isTall ? 'tower' : 'crate'
   });
 }
 
-function answerOrder() {
-  if (state.answerLocked) return;
-  const list = $('.order-list');
-  if (!list) return;
-  const order = [...list.querySelectorAll('.order-item')].map(li => Number(li.dataset.idx));
-  lockAnswers();
-  socket.emit('answerOrder', { roomId: state.roomId, order }, (res) => {
-    if (res?.error) alert(res.error);
-    if (res?.ok) {
-      const { correctCount, total, gained } = res;
-      toast(`一致 ${correctCount}/${total} 個 +${gained}点`);
+function spawnStar() {
+  const size = 26;
+  stars.push({
+    x: world.width + 100,
+    y: world.height - world.groundHeight - 140 - Math.random() * 80,
+    size,
+    pulse: Math.random() * Math.PI * 2
+  });
+}
+
+function rectsOverlap(a, b) {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
+}
+
+function checkCollisions() {
+  obstacles.forEach((obstacle) => {
+    if (rectsOverlap(player, obstacle) && player.invuln <= 0) {
+      lives -= 1;
+      player.invuln = 1.2;
+      player.vx = -120;
+      player.vy = -260;
+      if (lives <= 0) endGame();
     }
   });
-}
 
-function lockAnswers() {
-  state.answerLocked = true;
-  $list('.choice').forEach(b => b.disabled = true);
-  const btn = $('#choices button');
-  if (btn) btn.disabled = true;
-  const list = $('.order-list');
-  if (list) list.classList.add('locked');
-}
-
-function highlightCorrect(idx) {
-  $list('.choice').forEach((b, i) => b.classList.toggle('correct', i === idx));
-}
-
-function renderLeaderboard(players) {
-  const box = $('#leaderboard');
-  clearChildren(box);
-  const title = document.createElement('h3');
-  title.textContent = 'Leaderboard';
-  box.appendChild(title);
-  const ol = document.createElement('ol');
-  players.forEach(p => {
-    const li = document.createElement('li');
-    li.textContent = `${p.name} — ${p.score}`;
-    ol.appendChild(li);
+  stars = stars.filter((star) => {
+    const hit = rectsOverlap(
+      player,
+      {
+        x: star.x,
+        y: star.y,
+        width: star.size,
+        height: star.size
+      }
+    );
+    if (hit) score += 120;
+    return !hit;
   });
-  box.appendChild(ol);
 }
 
-function toast(text) {
-  const el = document.createElement('div');
-  el.className = 'toast';
-  el.textContent = text;
-  document.body.appendChild(el);
-  setTimeout(() => el.remove(), 1500);
+function render() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  drawSky();
+  drawHills();
+  drawGround();
+  drawClouds();
+  drawStars();
+  drawObstacles();
+  drawPlayer();
 }
 
-// DnD 補助
-function getDragAfterElement(container, y) {
-  const els = [...container.querySelectorAll('.order-item:not(.dragging)')];
-  return els
-    .map(el => {
-      const rect = el.getBoundingClientRect();
-      return { el, offset: y - rect.top - rect.height / 2 };
-    })
-    .filter(x => x.offset < 0)
-    .sort((a, b) => b.offset - a.offset)[0]?.el || null;
+function drawSky() {
+  const gradient = ctx.createLinearGradient(0, 0, 0, world.height);
+  gradient.addColorStop(0, '#1a2b5a');
+  gradient.addColorStop(0.6, '#141b33');
+  gradient.addColorStop(1, '#0f111e');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, world.width, world.height);
 }
 
-// 共有URLから自動補完
-window.addEventListener('DOMContentLoaded', () => {
-  const url = new URL(location.href);
-  const room = url.searchParams.get('room');
-  if (room) $('#roomId').value = room;
-});
+function drawClouds() {
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  clouds.forEach((cloud) => {
+    ctx.beginPath();
+    ctx.ellipse(cloud.x, cloud.y, cloud.size, cloud.size * 0.6, 0, 0, Math.PI * 2);
+    ctx.ellipse(cloud.x + cloud.size * 0.6, cloud.y + 6, cloud.size * 0.7, cloud.size * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function drawHills() {
+  ctx.fillStyle = '#18204a';
+  ctx.beginPath();
+  ctx.moveTo(0, world.height - world.groundHeight + 20);
+  ctx.quadraticCurveTo(world.width * 0.2, world.height * 0.55, world.width * 0.45, world.height - world.groundHeight + 20);
+  ctx.quadraticCurveTo(world.width * 0.65, world.height * 0.5, world.width, world.height - world.groundHeight + 20);
+  ctx.lineTo(world.width, world.height);
+  ctx.lineTo(0, world.height);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawGround() {
+  ctx.fillStyle = '#1e2c4f';
+  ctx.fillRect(0, world.height - world.groundHeight, world.width, world.groundHeight);
+
+  ctx.fillStyle = '#253764';
+  for (let i = 0; i < world.width; i += 60) {
+    ctx.fillRect(i, world.height - world.groundHeight + 12, 40, 10);
+  }
+}
+
+function drawPlayer() {
+  const alpha = player.invuln > 0 && Math.floor(player.invuln * 10) % 2 === 0 ? 0.4 : 1;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#5ed6ff';
+  ctx.fillRect(player.x, player.y, player.width, player.height);
+  ctx.fillStyle = '#0b1020';
+  ctx.fillRect(player.x + 10, player.y + 16, 12, 12);
+  ctx.fillRect(player.x + 24, player.y + 16, 12, 12);
+  ctx.fillStyle = '#ffd166';
+  ctx.fillRect(player.x + 8, player.y + 38, 30, 10);
+  ctx.restore();
+}
+
+function drawObstacles() {
+  obstacles.forEach((obstacle) => {
+    ctx.fillStyle = obstacle.type === 'tower' ? '#ff6b6b' : '#f0b429';
+    ctx.fillRect(obstacle.x, obstacle.y, obstacle.width, obstacle.height);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(obstacle.x, obstacle.y + obstacle.height - 10, obstacle.width, 10);
+  });
+}
+
+function drawStars() {
+  stars.forEach((star) => {
+    star.pulse += 0.06;
+    const pulse = 1 + Math.sin(star.pulse) * 0.1;
+    ctx.save();
+    ctx.translate(star.x + star.size / 2, star.y + star.size / 2);
+    ctx.scale(pulse, pulse);
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    for (let i = 0; i < 5; i += 1) {
+      const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+      const nextAngle = angle + Math.PI / 5;
+      ctx.lineTo(Math.cos(angle) * 12, Math.sin(angle) * 12);
+      ctx.lineTo(Math.cos(nextAngle) * 5, Math.sin(nextAngle) * 5);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+function bindControls() {
+  window.addEventListener('keydown', (event) => {
+    keys.add(event.code);
+    if (event.code === 'KeyR') startGame();
+  });
+
+  window.addEventListener('keyup', (event) => {
+    keys.delete(event.code);
+  });
+
+  document.querySelectorAll('.controls button').forEach((button) => {
+    const action = button.dataset.action;
+    button.addEventListener('pointerdown', () => setTouch(action, true));
+    button.addEventListener('pointerup', () => setTouch(action, false));
+    button.addEventListener('pointerleave', () => setTouch(action, false));
+  });
+}
+
+function setTouch(action, active) {
+  if (action === 'left') touchState.left = active;
+  if (action === 'right') touchState.right = active;
+  if (action === 'jump') touchState.jump = active;
+}
+
+bindControls();
+resetGame();
+startBtn.addEventListener('click', startGame);
