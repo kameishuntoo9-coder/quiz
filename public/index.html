@@ -3,53 +3,48 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Realtime Quiz</title>
+  <title>Sky Dash Runner</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <main class="wrap">
-    <h1>🎮 Realtime Quiz</h1>
-
-    <section id="setup">
-      <div class="card">
-        <h2>ルーム作成</h2>
-        <input id="hostName" placeholder="ホスト名" />
-        <button id="createBtn">ルームを作成</button>
+    <header class="hero">
+      <div>
+        <p class="eyebrow">横スクロール・アクション</p>
+        <h1>Sky Dash Runner</h1>
+        <p class="lead">ジャンプで障害物を避け、スターを集めるアクションゲーム。</p>
       </div>
-      <div class="card">
-        <h2>ルーム参加</h2>
-        <input id="joinName" placeholder="プレイヤー名" />
-        <input id="roomId" placeholder="ルームID（例: ABC123）" />
-        <button id="joinBtn">参加する</button>
+      <div class="hero-card">
+        <p>操作方法</p>
+        <ul>
+          <li><strong>←/→</strong>：移動</li>
+          <li><strong>Space / ↑</strong>：ジャンプ</li>
+          <li><strong>R</strong>：リスタート</li>
+        </ul>
+      </div>
+    </header>
+
+    <section class="game-panel">
+      <div class="hud">
+        <div class="hud-item">スコア <span id="score">0</span></div>
+        <div class="hud-item">距離 <span id="distance">0</span> m</div>
+        <div class="hud-item">ライフ <span id="lives">3</span></div>
+      </div>
+      <canvas id="game" aria-label="Sky Dash Runner"></canvas>
+      <div class="overlay" id="overlay">
+        <h2 id="overlayTitle">Ready?</h2>
+        <p id="overlayMessage">スタートボタンでゲーム開始</p>
+        <button id="startBtn">スタート</button>
       </div>
     </section>
 
-    <section id="lobby" class="hidden">
-      <div class="card">
-        <h2>ロビー</h2>
-        <p>ルームID: <span id="labelRoomId"></span></p>
-        <ul id="playerList"></ul>
-        <button id="startBtn" class="hidden">ゲーム開始</button>
-        <p class="hint">このURLを共有: <span id="shareUrl"></span></p>
-      </div>
-    </section>
-
-    <section id="game" class="hidden">
-      <div class="card">
-        <div id="progress"></div>
-        <h2 id="prompt">…</h2>
-        <div id="choices" class="choices"></div>
-        <div class="meta">
-          <span>残り <span id="timer">--</span> 秒</span>
-        </div>
-        <div id="reveal" class="hidden"></div>
-        <div id="leaderboard"></div>
-        <button id="nextBtn" class="hidden">次の問題へ</button>
-      </div>
+    <section class="controls">
+      <button data-action="left">◀</button>
+      <button data-action="jump">⤒</button>
+      <button data-action="right">▶</button>
     </section>
   </main>
 
-  <script src="/socket.io/socket.io.js"></script>
   <script src="client.js"></script>
 </body>
 </html>
